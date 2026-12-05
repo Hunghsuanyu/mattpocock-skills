@@ -181,6 +181,10 @@ case "$1 $2" in
         gn=''; for a in "$@"; do case "$a" in n=*) gn="${a#n=}" ;; esac; done
         [ ! -f "$FX/gov-$gn.err" ] || { echo 'gh: HTTP 502 Bad Gateway' >&2; exit 1; }
         fx "gov-$gn" ;;
+      *'issue(number:$n){comments'*)       # 治理審查：沒有上層票時讀票自己的留言（夾具 own-<票號>；own-<票號>.err 存在 ⇒ 問不到）
+        gn=''; for a in "$@"; do case "$a" in n=*) gn="${a#n=}" ;; esac; done
+        [ ! -f "$FX/own-$gn.err" ] || { echo 'gh: HTTP 502 Bad Gateway' >&2; exit 1; }
+        fx "own-$gn" ;;
       *) echo "假 gh：沒預期的 graphql $*" >&2; exit 97 ;;
     esac ;;
   'api --paginate')
@@ -495,10 +499,15 @@ want_main '⬛ 同一張補上 #治理： ⇒ OK、rc=0' "$([ "$RC" = 0 ] && gre
 gov_fx "$FGV" $'看過了。\n#治理：中段才出現'
 run_gov
 want_main '#治理： 只在留言中段 ⇒ 治理審查 NG、rc=1' "$([ "$RC" = 1 ] && grep -q "^NG .*${H}1 .*治理審查" "$T/out"; echo $?)"
-# 沒有上層票 ⇒ NG
+# 沒有上層票 ⇒ 改讀這張票自己的留言：自己有 #治理： ⇒ OK；自己也沒有 ⇒ NG
 printf 'NOPARENT\n' > "$FGV/gov-1"
+printf 'C\t%s\nC\t%s\n' "$(b64 '先看看')" "$(b64 "$GOK")" > "$FGV/own-1"
 run_gov
-want_main '觸發、沒有上層票 ⇒ 治理審查 NG、rc=1' "$([ "$RC" = 1 ] && grep -q "^NG .*${H}1 .*治理審查.*沒有上層" "$T/out"; echo $?)"
+want_main '觸發、沒有上層票、自己有 #治理： ⇒ 治理審查 OK、rc=0、有讀自己的留言' "$([ "$RC" = 0 ] && grep -q "^   .*${H}1 .*治理審查 OK.*沒有上層票" "$T/out" && grep -qF 'issue(number:$n){comments' "$T/calls-g.log"; echo $?)"
+printf 'C\t%s\n' "$(b64 $'看過了。\n#治理：中段才出現')" > "$FGV/own-1"
+run_gov
+want_main '觸發、沒有上層票、自己也沒有 #治理： ⇒ 治理審查 NG、rc=1' "$([ "$RC" = 1 ] && grep -q "^NG .*${H}1 .*治理審查.*沒有上層" "$T/out"; echo $?)"
+rm -f "$FGV/own-1"
 # SPEC 問不到 ⇒ ??、不判紅
 : > "$FGV/gov-1.err"
 run_gov

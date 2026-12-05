@@ -3,7 +3,8 @@
 # 每格查什麼、判紅條件、三態意思：references/ticket-check.md。
 #
 # 治理審查：repo 設定有「需治理審查的路徑」時，觸發的施工票（錨點有「新增」一行，或錨點路徑命中前綴）
-#   要在上層票（sub-issue 的 parent）有一則以 `#治理：` 開頭的留言；沒設這一欄的 repo 不查、不印。
+#   要在上層票（sub-issue 的 parent）有一則以 `#治理：` 開頭的留言；沒有上層票就看這張票自己的留言。
+#   沒設這一欄的 repo 不查、不印。
 #
 # 用法：ticket-check.sh <owner/repo> [票號 ...]
 #   給了票號只查那幾張（標籤、格 6、格 9、錨點、治理審查都只查那幾張）；不給查整個 repo。
@@ -433,7 +434,7 @@ lbad=0; lunk=0; lopen=0; lclosed=0; lother=0; oopen=0
       lunk=$((lunk+1)); continue
     fi
 
-    # 治理審查：觸發的票要在上層票（sub-issue 的 parent）有一則以 `#治理：` 開頭的留言。
+    # 治理審查：觸發的票要在上層票（sub-issue 的 parent）有一則以 `#治理：` 開頭的留言；沒有上層票就看自己的留言。
     if [ -n "$gov" ] && greason=$(printf '%s\n' "$recs" | gov_trigger "$gov"); then
       arc=0
       grows=$(gh api graphql --paginate -F o="${repo%%/*}" -F r="${repo##*/}" -F n="$n" -f query='
@@ -443,12 +444,25 @@ lbad=0; lunk=0; lopen=0; lclosed=0; lother=0; oopen=0
         --jq '.data.repository.issue.parent | if . == null then "NOPARENT" else ("P\t\(.number)"), (.comments.nodes[] | "C\t\(.body|@base64)") end' \
         2>"$errf") || arc=$?
       gpar=$(printf '%s\n' "$grows" | awk -F'\t' '!d && $1 == "P" { print $2; d = 1 }')
+      # 沒有上層票（獨立的施工票）⇒ 改讀這張票自己的留言，同樣照「內文以 #治理： 開頭」判。
+      if [ "$arc" = 0 ] && [ -z "$gpar" ]; then
+        grows=$(gh api graphql --paginate -F o="${repo%%/*}" -F r="${repo##*/}" -F n="$n" -f query='
+          query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){
+            issue(number:$n){comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
+              nodes{body}}}}}' \
+          --jq '.data.repository.issue.comments.nodes[] | "C\t\(.body|@base64)"' \
+          2>"$errf") || arc=$?
+      fi
       if [ "$arc" != 0 ]; then
         printf '?? %-14s#%-3s 治理審查 問不到上層票與留言（%s） — %s\n' "$short" "$n" "$(tr '\n' ' ' <"$errf")" "$title"
         lunk=$((lunk+1))
       elif [ -z "$gpar" ]; then
-        printf 'NG %-14s#%-3s 治理審查 觸發（%s），但沒有上層票，找不到 SPEC 的 #治理： 留言 — %s\n' "$short" "$n" "$greason" "$title"
-        gbad=$((gbad+1))
+        if gov_has_comment <<<"$grows"; then
+          printf '   %-14s#%-3s 治理審查 OK（%s；沒有上層票，這張票自己有 #治理： 留言）\n' "$short" "$n" "$greason"
+        else
+          printf 'NG %-14s#%-3s 治理審查 觸發（%s），沒有上層票，這張票自己也沒有以 #治理： 開頭的留言 — %s\n' "$short" "$n" "$greason" "$title"
+          gbad=$((gbad+1))
+        fi
       elif gov_has_comment <<<"$grows"; then
         printf '   %-14s#%-3s 治理審查 OK（%s；上層 #%s 有 #治理： 留言）\n' "$short" "$n" "$greason" "$gpar"
       else
@@ -559,5 +573,5 @@ EOF
 echo "--"
 echo "施工票 $total 張，缺錨點／缺 SHA／SHA 不存在 $bad 張，缺或空「做完能展示什麼」$b9 張"
 echo "標籤：開著 $lopen 張（格 1、2、6）、已關 $lclosed 張（格 2），NG $lbad 張，問不到 $lunk 處；別人開的 $lother 張不查"
-[ -z "$gov" ] || echo "治理審查：上層 SPEC 沒有 #治理： 留言 $gbad 張（需治理審查的路徑：${gov}）"
+[ -z "$gov" ] || echo "治理審查：找不到 #治理： 留言 $gbad 張（需治理審查的路徑：${gov}）"
 [ "$bad" -eq 0 ] && [ "$lbad" -eq 0 ] && [ "$b9" -eq 0 ] && [ "$gbad" -eq 0 ]
