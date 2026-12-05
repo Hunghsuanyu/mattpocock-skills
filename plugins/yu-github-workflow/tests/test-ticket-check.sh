@@ -177,6 +177,10 @@ case "$1 $2" in
     case "$*" in
       *'parent{title}'*)                   fx parents ;;
       *'nodes{number body}'*)              fx bodies ;;
+      *'parent{number comments'*)          # 治理審查：上層票與它的留言（夾具 gov-<票號>；gov-<票號>.err 存在 ⇒ 問不到）
+        gn=''; for a in "$@"; do case "$a" in n=*) gn="${a#n=}" ;; esac; done
+        [ ! -f "$FX/gov-$gn.err" ] || { echo 'gh: HTTP 502 Bad Gateway' >&2; exit 1; }
+        fx "gov-$gn" ;;
       *) echo "假 gh：沒預期的 graphql $*" >&2; exit 97 ;;
     esac ;;
   'api --paginate')
@@ -405,6 +409,106 @@ run_main "$FP" FAKE_LOG="$T/calls-p.log"
 want_main 'project 記法 ⇒ 照常跑完、rc=0、標籤照查' "$([ "$RC" = 0 ] && grep -qx -- '--' "$T/out" && has '標籤 OK' && ! has '讀不到 docs/agents/github.md'; echo $?)"
 want_main 'project 記法 ⇒ 不讀 Project' "$(! grep -Eq 'projectItems|projectV2|ProjectV2|project item' "$T/calls-p.log"; echo $?)"
 want_main '⬛ project 記法的帳本有記到呼叫（上一條不是空帳本的假綠）' "$(grep -q 'contents/docs/agents/github.md' "$T/calls-p.log" && grep -q 'nodes{number body}' "$T/calls-p.log"; echo $?)"
+
+# ══ 治理審查：設了「需治理審查的路徑」的 repo，觸發的施工票要在上層 SPEC 有 `#治理：` 開頭的留言 ══
+# 判法的函式先單測：gov_trigger（stdin＝anchor_parse 的輸出、$1＝前綴）、gov_has_comment（stdin＝C<TAB>base64 內文）。
+want_gt() {  # 期望（yes／no） 錨點段 前綴
+  local r=no; if printf '%s\n' "$2" | anchor_parse | gov_trigger "$3" > /dev/null; then r=yes; fi
+  if [ "$r" = "$1" ]; then pass=$((pass+1)); else fail=$((fail+1)); printf '🔴 治理觸發 要 %s、得 %s（前綴 %s）：%s\n' "$1" "$r" "$3" "$2"; fi
+}
+GSHA=0123456789abcdef0123456789abcdef01234567
+gl() { printf -- '- [x](https://github.com/example-org/app-one/blob/%s/%s)' "$GSHA" "$1"; }
+want_gt yes "## 錨點
+- 新增：\`tools/x.sh\`"                                    'mods/'
+want_gt yes "## 錨點
+新增 tools/x.sh"                                          'mods/'      # 沒有清單符號也算
+want_gt no  "## 錨點
+- 不新增任何檔"                                           'mods/'      # 要「開頭」是新增
+want_gt no  "## 錨點
+\`\`\`text
+- 新增：圍欄裡的不算
+\`\`\`
+$(gl a.sh)"                                               'mods/'
+want_gt yes "## 錨點
+$(gl mods/x/a.sh)"                                        'docs/, mods/'  # 前綴去頭尾空白
+want_gt yes "## 錨點
+$(gl a.sh)
+$(gl .claude/hooks/g.sh)"                                 'mods/,.claude/hooks/'
+want_gt no  "## 錨點
+$(gl docs/mods/a.md)"                                     'mods/'      # 路徑開頭才算，中段不算
+want_gt no  "## 錨點
+$(gl a.sh)"                                               'mods/'
+want_hc() {  # 期望（yes／no） 留言內文…
+  local r=no in='' b; for b in "${@:2}"; do in="${in}C	$(b64 "$b")"$'\n'; done
+  if gov_has_comment <<<"$in"; then r=yes; fi
+  if [ "$r" = "$1" ]; then pass=$((pass+1)); else fail=$((fail+1)); printf '🔴 治理留言 要 %s、得 %s：%s\n' "$1" "$r" "${*:2}"; fi
+}
+want_hc yes '先看看' $'#治理：治理顧問\n| 提議 | 處置 |'
+want_hc no  '先看看' $'結論：\n#治理：中段才出現'
+want_hc no  '#治理:半形冒號'
+want_hc no
+
+# 主體：夾具的票 1 是施工票、票 3 是 SPEC。gov-1＝票 1 的上層與留言（P<TAB>上層票號、C<TAB>base64 內文）。
+cfg_gov() {  # 目錄 欄位值
+  printf '%s\n' '## 機器讀的欄位' '' '```text' '施工狀態記法: labels' \
+    '只檢查誰開的票: owner-a' "需治理審查的路徑: $2" '```' > "$1/config.md"
+}
+gov_fx() {  # 目錄 留言內文…（沒有留言就只給目錄）
+  local d="$1" b; shift; printf 'P\t3\n' > "$d/gov-1"
+  for b in "$@"; do printf 'C\t%s\n' "$(b64 "$b")" >> "$d/gov-1"; done
+}
+GOV_ANC_ADD="$DEMO
+## 錨點
+$(gl a.sh)
+- 新增：\`mods/tools/x.sh\`"
+GOV_ANC_PATH="$DEMO
+## 錨點
+$(gl mods/yu/a.sh)"
+GOK=$'#治理：治理顧問\n| 提議 | 處置 |\n|---|---|\n| 加一格 | 採納 |'
+FGV="$T/fx-gov"; mkfx "$FGV"; cfg_gov "$FGV" 'mods/,scripts/'
+run_gov() { : > "$T/calls-g.log"; run_main "$FGV" FAKE_LOG="$T/calls-g.log"; }
+
+# ⬛ 沒設這一欄（同一張觸發的票）⇒ 這一格不出現、不讀留言
+cp -R "$FGV" "$T/fx-gov0"; cfg_labels "$T/fx-gov0"; setbody "$T/fx-gov0" "$GOV_ANC_ADD"; gov_fx "$T/fx-gov0"
+: > "$T/calls-g.log"; run_main "$T/fx-gov0" FAKE_LOG="$T/calls-g.log"
+want_main '沒設「需治理審查的路徑」⇒ 不出現治理審查、rc=0、不讀留言' "$([ "$RC" = 0 ] && ! has '治理審查' && ! grep -q 'comments' "$T/calls-g.log" && grep -q 'nodes{number body}' "$T/calls-g.log"; echo $?)"
+cfg_gov "$T/fx-gov0" '無'
+: > "$T/calls-g.log"; run_main "$T/fx-gov0" FAKE_LOG="$T/calls-g.log"
+want_main '欄位值寫「無」＝沒設 ⇒ 不出現治理審查、rc=0' "$([ "$RC" = 0 ] && ! has '治理審查' && ! grep -q 'comments' "$T/calls-g.log"; echo $?)"
+
+# 觸發（新增）＋ SPEC 有 #治理： ⇒ OK
+setbody "$FGV" "$GOV_ANC_ADD"; gov_fx "$FGV" '先看看' "$GOK"
+run_gov
+want_main '觸發（新增）＋上層有 #治理： 開頭的留言 ⇒ 治理審查 OK、rc=0' "$([ "$RC" = 0 ] && grep -q "^   .*${H}1 .*治理審查 OK" "$T/out"; echo $?)"
+# 觸發（新增）但沒有 ⇒ NG
+gov_fx "$FGV" '先看看'
+run_gov
+want_main '觸發（新增）、上層沒有 #治理： ⇒ 治理審查 NG、rc=1' "$([ "$RC" = 1 ] && grep -q "^NG .*${H}1 .*治理審查" "$T/out"; echo $?)"
+# 觸發（路徑前綴）但沒有 ⇒ NG；補上 ⇒ OK
+setbody "$FGV" "$GOV_ANC_PATH"; gov_fx "$FGV"
+run_gov
+want_main '觸發（路徑前綴）、上層沒有留言 ⇒ 治理審查 NG、rc=1' "$([ "$RC" = 1 ] && grep -q "^NG .*${H}1 .*治理審查" "$T/out"; echo $?)"
+gov_fx "$FGV" "$GOK"
+run_gov
+want_main '⬛ 同一張補上 #治理： ⇒ OK、rc=0' "$([ "$RC" = 0 ] && grep -q "^   .*${H}1 .*治理審查 OK" "$T/out"; echo $?)"
+# 留言中段才出現 #治理： ⇒ NG（要「開頭是」，不是「含有」）
+gov_fx "$FGV" $'看過了。\n#治理：中段才出現'
+run_gov
+want_main '#治理： 只在留言中段 ⇒ 治理審查 NG、rc=1' "$([ "$RC" = 1 ] && grep -q "^NG .*${H}1 .*治理審查" "$T/out"; echo $?)"
+# 沒有上層票 ⇒ NG
+printf 'NOPARENT\n' > "$FGV/gov-1"
+run_gov
+want_main '觸發、沒有上層票 ⇒ 治理審查 NG、rc=1' "$([ "$RC" = 1 ] && grep -q "^NG .*${H}1 .*治理審查.*沒有上層" "$T/out"; echo $?)"
+# SPEC 問不到 ⇒ ??、不判紅
+: > "$FGV/gov-1.err"
+run_gov
+want_main '上層與留言問不到 ⇒ ?? 治理審查、rc=0' "$([ "$RC" = 0 ] && grep -q "^?? .*${H}1 .*治理審查" "$T/out" && ! grep -q '^NG' "$T/out"; echo $?)"
+rm -f "$FGV/gov-1.err"
+# 沒觸發 ⇒ 這張不出現、不問留言
+setbody "$FGV" "$DEMO
+$ANC"; gov_fx "$FGV"
+run_gov
+want_main '設了欄位、但沒觸發 ⇒ 這張不出現治理審查、不問留言、rc=0' "$([ "$RC" = 0 ] && ! grep -q "${H}1 .*治理審查" "$T/out" && ! grep -q 'comments' "$T/calls-g.log"; echo $?)"
 
 # ── 開票自檢 workflow 範本：run: 主體裡不得出現 ${{ github.event.… }}（票的標題、內文等直接插進 shell＝指令注入） ──
 # 事件的值一律經 env: 進來、在 run: 裡用 "$變數" 讀。只看 run: 區塊，env: 裡的 ${{ github.event.issue.number }} 是正確寫法。

@@ -25,3 +25,7 @@ s/^          if \[ -n "\$nopin" \]; then$/          if false; then/
 s/^    if \[ -n "\$nopin" \]; then$/    if false; then/
 #   下一行：把 Project 查詢加回去（只在 project 記法跑）⇒ 要紅（project 記法的夾具抓得到，labels 記法的抓不到）。
 s/^  owner="\${LABEL_OWNER:-}"$/  [ "$(cfg_get "$cfg" 施工狀態記法)" != project ] || gh api graphql -f query='{projectItems}' || true; owner="${LABEL_OWNER:-}"/
+#   治理審查三發（m1-no-trigger：拿掉觸發判斷；m2-no-comment-check：拿掉留言判斷；m3-contains-not-prefix：「開頭是 #治理：」改成「含有」）。
+s/^gov_trigger() {$/gov_trigger() { return 1/
+s/elif gov_has_comment <<<"\$grows"; then/elif true; then/
+s/'#治理：'\*) return 0/*'#治理：'*) return 0/

@@ -2,13 +2,17 @@
 # 開票自檢：施工票的錨點（SHA 固定連結、那顆 SHA 真的存在）、標籤格 1、2、6、「做完能展示什麼」（格 9）。
 # 每格查什麼、判紅條件、三態意思：references/ticket-check.md。
 #
+# 治理審查：repo 設定有「需治理審查的路徑」時，觸發的施工票（錨點有「新增」一行，或錨點路徑命中前綴）
+#   要在上層票（sub-issue 的 parent）有一則以 `#治理：` 開頭的留言；沒設這一欄的 repo 不查、不印。
+#
 # 用法：ticket-check.sh <owner/repo> [票號 ...]
-#   給了票號只查那幾張（標籤、格 6、格 9、錨點都只查那幾張）；不給查整個 repo。
+#   給了票號只查那幾張（標籤、格 6、格 9、錨點、治理審查都只查那幾張）；不給查整個 repo。
 # 退出碼：0＝全過；1＝有 NG；2＝參數用錯。正常跑完一定印 `--` 開頭的總結；沒有總結＝沒跑完（不是 NG）。
 #
 # repo 特有的值讀目標 repo 的 docs/agents/github.md（「機器讀的欄位」區塊，見 setup 的 repo 設定範本）：
 #   只檢查誰開的票（值去頭尾空白；帳號比對不分大小寫）。
 #   環境變數 LABEL_OWNER 覆寫它；兩者都沒有 ⇒ 標籤格整個印 UNKNOWN（錨點與格 9 照跑）。
+#   需治理審查的路徑（逗號分隔的路徑前綴；沒有這一欄、或值是 無／不適用 ⇒ 治理審查不查）。
 #
 # 三態：OK＝問到了而且對；NG＝問到了而且不對；UNKNOWN（`??` 開頭）＝沒問到（離線、沒權限、限流、設定讀不到）。
 #   UNKNOWN 不算 NG——否則離線時這支永遠紅，永遠紅的燈等於沒有燈。但它一定會被印出來。
@@ -24,6 +28,7 @@ set -euo pipefail
 #                                                       比對鍵＝小寫 owner/repo＋`/`＋路徑（tree 結尾加 `/`）
 #   B<TAB>連結                                         指向檔案、卻抽不出 40 碼 SHA 的連結（`blob/main/…`、`refs/heads/main/…`）
 #   N<TAB>R<TAB>理由／N<TAB>EMPTY                       第一行「- 無：<理由>」（程式碼圍欄外）；理由空白 ⇒ EMPTY
+#   A<TAB>ADD                                          有一行（程式碼圍欄外）以「新增」開頭（前面可有清單符號與空白）；治理審查的觸發條件之一
 #   解析失敗 ⇒ 非 0 退出。
 #
 # 哪些連結算錨點：`https://github.com/<owner>/<repo>/(blob|tree|blame|raw)/<40 碼 SHA>/<路徑>`，
@@ -55,6 +60,7 @@ cjk_tail = re.compile(r"^(.*\.[A-Za-z0-9]+)[^\x00-\x7f][^./]*$")
 cjk_tail_noext = re.compile(r"^([\x21-\x7e]*[A-Za-z0-9_-])[^\x00-\x7f][^./]*$")
 line_no = re.compile(r":[0-9]+(?:[-:][0-9]+)*$")
 none_re = re.compile(r"^[ \t　]*[-*+][ \t　]+無[ \t　]*[:：](.*)$")
+add_re = re.compile(r"^[ \t　]*(?:[-*+][ \t　]+)?新增")
 none_empty = re.compile(r"[\s\-‐‑–—―*_~.。…・、，,:：;；=]*")
 # 這一行在連結前面有 `_` 強調的開頭（行首、空白或括號後面的 `_`，或緊貼連結的 `_`）⇒ 結尾的 `_` 才是強調、可以剝
 under_open = re.compile(r"(?:^|[\s(（「『【])_+|_+$")
@@ -66,6 +72,7 @@ out = []
 # 「無」：程式碼圍欄外的第一行。反引號圍欄的資訊字串不能含反引號（CommonMark）；關上要同一種字元、長度不少於開頭。
 fence = ""
 none = None
+add = False
 for line in text.split("\n"):
     if fence:
         m = re.match(r"^[ \t]*(`{3,}|~{3,})[ \t]*$", line)
@@ -75,6 +82,8 @@ for line in text.split("\n"):
     m = fence_open.match(line)
     if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
         fence = m.group(1); continue
+    if add_re.match(line):
+        add = True
     if none is None:
         n = none_re.match(line)
         if n:
@@ -110,6 +119,8 @@ for mo in url_re.finditer(text):
     out.append("\t".join(["F", m.group(3), m.group(1), m.group(2), m.group(4), key]) + "\n")
 if none is not None:
     out.append("N\t" + none + "\n")
+if add:
+    out.append("A\tADD\n")
 sys.stdout.buffer.write("".join(out).encode("utf-8"))
 PY
 anchor_parse() { python3 -I -c "${ANCHOR_PY}"; }
@@ -229,6 +240,29 @@ cfg_get() {
 }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
+# ── 治理審查（repo 設定有「需治理審查的路徑」才查） ─────────────────────
+# gov_trigger：stdin＝anchor_parse 的輸出、$1＝前綴（逗號分隔，各去頭尾空白）⇒ 觸發就印原因、回 0；沒觸發回 1。
+#   觸發＝錨點段有一行以「新增」開頭（A 紀錄），或任一 SHA 固定連結的路徑（比對鍵去掉 owner/repo）以某個前綴開頭。
+gov_trigger() {
+  awk -F'\t' -v pfx="$1" '
+    BEGIN { n = split(pfx, P, ",")
+            for (i = 1; i <= n; i++) { sub(/^[[:space:]]+/, "", P[i]); sub(/[[:space:]]+$/, "", P[i]) } }
+    $1 == "A" && !r { r = "錨點有「新增」開頭的一行" }
+    $1 == "F" && !r { p = $6; sub(/^[^\/]*\/[^\/]*\//, "", p)
+                      for (i = 1; i <= n; i++) if (P[i] != "" && index(p, P[i]) == 1) { r = "錨點路徑 " p " 符合 " P[i]; break } }
+    END { if (r) print r; exit !r }'
+}
+# gov_has_comment：stdin＝一行一則留言（C<TAB>base64 內文）⇒ 有一則內文以 `#治理：` 開頭回 0，否則回 1。
+gov_has_comment() {
+  local k b body
+  while IFS=$'\t' read -r k b; do
+    [ "$k" = C ] || continue
+    body=$(printf '%s' "$b" | base64 -d) || continue
+    case "$body" in '#治理：'*) return 0 ;; esac
+  done
+  return 1
+}
+
 # 被 source 時只提供函式、不跑主體（給 tests/ 用）。
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
@@ -245,7 +279,7 @@ for x in "$@"; do
 done
 want_n() { [ -z "$only" ] || case "$only" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 tmp=$(mktemp); errf=$(mktemp); trap 'rm -f "$tmp" "$errf"' EXIT
-bad=0; total=0; b9=0
+bad=0; total=0; b9=0; gbad=0; gov=''
 seen_ok=''; seen_ng=''
 lbad=0; lunk=0; lopen=0; lclosed=0; lother=0; oopen=0
 
@@ -260,6 +294,12 @@ lbad=0; lunk=0; lopen=0; lclosed=0; lother=0; oopen=0
     [ -n "$cfg" ] || printf '?? %-14s docs/agents/github.md 沒有「## 機器讀的欄位」的 text 區塊\n' "$short"
   else
     printf '?? %-14s 讀不到 docs/agents/github.md（%s）\n' "$short" "$(tr '\n' ' ' <"$errf")"
+  fi
+  # 治理審查：沒有這一欄（或值是空、無、不適用）⇒ 這一格整個不查、不印、不讀留言。
+  gov=''
+  if [ -n "$cfg" ]; then
+    gov=$(cfg_get "$cfg" 需治理審查的路徑)
+    case "$gov" in 無|不適用) gov='' ;; esac
   fi
   owner="${LABEL_OWNER:-}"
   if [ -n "$cfg" ] && [ -z "$owner" ]; then
@@ -392,6 +432,31 @@ lbad=0; lunk=0; lopen=0; lclosed=0; lother=0; oopen=0
       printf '?? %-14s#%-3s 錨點段解析失敗，錨點不查（%s） — %s\n' "$short" "$n" "$(tr '\n' ' ' <"$errf")" "$title"
       lunk=$((lunk+1)); continue
     fi
+
+    # 治理審查：觸發的票要在上層票（sub-issue 的 parent）有一則以 `#治理：` 開頭的留言。
+    if [ -n "$gov" ] && greason=$(printf '%s\n' "$recs" | gov_trigger "$gov"); then
+      arc=0
+      grows=$(gh api graphql --paginate -F o="${repo%%/*}" -F r="${repo##*/}" -F n="$n" -f query='
+        query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){
+          issue(number:$n){parent{number comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
+            nodes{body}}}}}}' \
+        --jq '.data.repository.issue.parent | if . == null then "NOPARENT" else ("P\t\(.number)"), (.comments.nodes[] | "C\t\(.body|@base64)") end' \
+        2>"$errf") || arc=$?
+      gpar=$(printf '%s\n' "$grows" | awk -F'\t' '!d && $1 == "P" { print $2; d = 1 }')
+      if [ "$arc" != 0 ]; then
+        printf '?? %-14s#%-3s 治理審查 問不到上層票與留言（%s） — %s\n' "$short" "$n" "$(tr '\n' ' ' <"$errf")" "$title"
+        lunk=$((lunk+1))
+      elif [ -z "$gpar" ]; then
+        printf 'NG %-14s#%-3s 治理審查 觸發（%s），但沒有上層票，找不到 SPEC 的 #治理： 留言 — %s\n' "$short" "$n" "$greason" "$title"
+        gbad=$((gbad+1))
+      elif gov_has_comment <<<"$grows"; then
+        printf '   %-14s#%-3s 治理審查 OK（%s；上層 #%s 有 #治理： 留言）\n' "$short" "$n" "$greason" "$gpar"
+      else
+        printf 'NG %-14s#%-3s 治理審查 觸發（%s），上層 #%s 沒有以 #治理： 開頭的留言 — %s\n' "$short" "$n" "$greason" "$gpar" "$title"
+        gbad=$((gbad+1))
+      fi
+    fi
+
     # 形狀（只數 40 碼十六進位接在 blob／tree／blame／raw 或 raw 網域後面）與抽得出網址的條數分開數，對不上就 !!。
     # 先 -o 攤成一行一條再數行（`grep -c` 數的是行數，一行兩個連結只算 1）。
     # grep 沒命中回 1，set -e ＋ pipefail 會讓整支靜靜死掉——`|| true` 是必須的。
@@ -494,4 +559,5 @@ EOF
 echo "--"
 echo "施工票 $total 張，缺錨點／缺 SHA／SHA 不存在 $bad 張，缺或空「做完能展示什麼」$b9 張"
 echo "標籤：開著 $lopen 張（格 1、2、6）、已關 $lclosed 張（格 2），NG $lbad 張，問不到 $lunk 處；別人開的 $lother 張不查"
-[ "$bad" -eq 0 ] && [ "$lbad" -eq 0 ] && [ "$b9" -eq 0 ]
+[ -z "$gov" ] || echo "治理審查：上層 SPEC 沒有 #治理： 留言 $gbad 張（需治理審查的路徑：${gov}）"
+[ "$bad" -eq 0 ] && [ "$lbad" -eq 0 ] && [ "$b9" -eq 0 ] && [ "$gbad" -eq 0 ]
