@@ -84,7 +84,7 @@ description: "Split an existing SPEC issue into tracer-bullet build tickets: one
 bash ${CLAUDE_PLUGIN_ROOT}/scripts/ticket-check.sh <owner/repo> <這批票號…>
 ```
 
-- 給了票號就只查那幾張；錨點段、SHA 存在、標籤格 1、2、6、做完能展示什麼（格 9）。退出碼 1 ＝還沒開完，照 NG 行修好再跑。各格意思見 [ticket-check.md](${CLAUDE_PLUGIN_ROOT}/references/ticket-check.md)。
+- 給了票號就只查那幾張；錨點段、SHA 存在、標籤格 1、2、6、做完能展示什麼（格 9）；repo 設定有「需治理審查的路徑」時，另查治理審查（動到機制的票要有 `#治理：` 留言）。退出碼 1 ＝還沒開完，照 NG 行修好再跑。各格意思見 [ticket-check.md](${CLAUDE_PLUGIN_ROOT}/references/ticket-check.md)。
 - 本機這一次帶的是擁有者自己的權限：錨點指到別的私有 repo 的 SHA 也驗得到。repo 裝了開票自檢 workflow（`setup` 問過）時，Actions 在票開出時另跑一次、結果留言在票上；那是補網，不取代本機這一次——它的 token 只讀得到自己這個 repo。
 - 不是 0 → 停下，不回報「開完了」。
 
